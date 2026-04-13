@@ -1,23 +1,26 @@
 package main
 
 import (
-	"fmt"
-	"net/http"
+    "log"
+    "net/http"
 
+    "backend/handlers"
 	"backend/config"
 	"backend/db"
 )
 
-func handler(w http.ResponseWriter, r *http.Request) {
-	fmt.Fprintln(w, "Server Running Successfully!")
-}
-
 func main() {
 	config.LoadEnv()
 	db.ConnectDB()
+    mux := http.NewServeMux()
 
-	http.HandleFunc("/", handler)
+    // Register routes
+    mux.HandleFunc("/authenticate", handlers.Authenticate)
+    mux.HandleFunc("/confirm", handlers.Confirm)
 
-	fmt.Println("Server running on port 8080...")
-	http.ListenAndServe(":8080", nil)
+    // Start server
+    log.Println("Server starting on :8080...")
+    if err := http.ListenAndServe(":8080", mux); err != nil {
+        log.Fatalf("Server failed: %v", err)
+    }
 }

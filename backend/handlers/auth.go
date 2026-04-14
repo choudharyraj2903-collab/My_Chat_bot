@@ -92,10 +92,63 @@ func Confirm(w http.ResponseWriter, r *http.Request) {
 		log.Printf("Failed to delete token: %v", err)
 	}
 
+	// Upsert user: mark as verified and return user id
+	var userID string
+	err = db.DB.QueryRow(
+		`INSERT INTO users (email, is_verified, created_at, updated_at)
+		 VALUES ($1, true, NOW(), NOW())
+		 ON CONFLICT (email) DO UPDATE SET is_verified = TRUE, updated_at = NOW()
+		 RETURNING id`,
+		email,
+	).Scan(&userID)
+	if err != nil {
+		log.Printf("Failed to upsert user %s: %v", email, err)
+		http.Error(w, "Internal server error", http.StatusInternalServerError)
+		return
+	}
+
+	// Create session for the user
+	sessionToken, err := utils.GenerateToken(32)
+	if err != nil {
+		log.Printf("Failed to generate session token: %v", err)
+		http.Error(w, "Internal server error", http.StatusInternalServerError)
+		return
+	}
+	sessionExpiry := time.Now().UTC().Add(24 * time.Hour)
+	_, err = db.DB.Exec(
+		"INSERT INTO sessions (user_id, token, expires_at) VALUES ($1, $2, $3)",
+		userID, sessionToken, sessionExpiry,
+	)
+	if err != nil {
+		log.Printf("Failed to create session for user %s: %v", userID, err)
+		http.Error(w, "Internal server error", http.StatusInternalServerError)
+		return
+	}
+
+	// Set session token as a secure, HttpOnly cookie so the client can use it for authentication.
+	// Compute MaxAge relative to now to ensure proper expiry in the cookie.
+	maxAge := int(sessionExpiry.Sub(time.Now().UTC()).Seconds())
+	if maxAge < 0 {
+		maxAge = 0
+	}
+
+	cookie := &http.Cookie{
+		Name:     "session_token",
+		Value:    sessionToken,
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   r.TLS != nil, // set Secure when request is over HTTPS
+		SameSite: http.SameSiteLaxMode,
+		Expires:  sessionExpiry,
+		MaxAge:   maxAge,
+	}
+	http.SetCookie(w, cookie)
+
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{
-		"status": "confirmed",
-		"email":  email,
+		"status":          "confirmed",
+		"email":           email,
+		"session_expires": sessionExpiry,
 	})
 }
 

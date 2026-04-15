@@ -45,7 +45,7 @@ func main() {
 	mux.Handle("/chat/sessions", middleware.AuthMiddleware(http.HandlerFunc(chatSessionsHandler)))
 	mux.Handle("/chat/messages", middleware.AuthMiddleware(http.HandlerFunc(messagesHandler)))
 	mux.Handle("/chat/ai-reply", middleware.AuthMiddleware(http.HandlerFunc(aiReplyHandler)))
-
+	mux.Handle("/login", middleware.AuthMiddleware(http.HandlerFunc(handlers.LoginHandler)))
 	// Wrap the mux with CORS middleware
 	corsHandler := corsMiddleware(mux)
 

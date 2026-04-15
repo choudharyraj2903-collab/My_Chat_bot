@@ -1,50 +1,98 @@
 package email
 
 import (
-    "fmt"
-    "log"
-    "net/smtp"
-    "backend/config"
+	"crypto/tls"
+	"fmt"
+	"log"
+	"net/smtp"
+
+	"backend/config"
 )
 
-// SendConfirmation sends a confirmation email. Credentials and SMTP host/port are read from environment.
-func SendConfirmation(to, url string) {
-    from := config.GetEnv("EMAIL_FROM")
-    password := config.GetEnv("EMAIL_PASSWORD")
-    smtpHost := config.GetEnv("SMTP_HOST")
-    smtpPort := config.GetEnv("SMTP_PORT")
+func SendOTPEmail(toEmail string, otp string) error {
+	from := config.GetEnv("SMTP_EMAIL")
+	password := config.GetEnv("SMTP_PASSWORD")
+	baseURL := config.GetEnv("APP_BASE_URL") // e.g. "http://localhost:8080" locally
 
-    // For local testing (MailHog on localhost:1025) we don't require a password.
-    if from == "" || smtpHost == "" || smtpPort == "" {
-        log.Printf("email send skipped: missing required email configuration (from/smtpHost/smtpPort). from='%s', smtpHost='%s', smtpPort='%s'", from, smtpHost, smtpPort)
-        return
-    }
+	// Catch missing env vars immediately — this is the #1 silent killer
+	if from == "" {
+		return fmt.Errorf("SMTP_EMAIL env var is not set")
+	}
+	if password == "" {
+		return fmt.Errorf("SMTP_PASSWORD env var is not set")
+	}
+	if baseURL == "" {
+		return fmt.Errorf("APP_BASE_URL env var is not set")
+	}
 
-    needAuth := true
-    if smtpHost == "localhost" || smtpPort == "1025" {
-        needAuth = false
-    }
-    if needAuth && password == "" {
-        log.Printf("email send skipped: missing SMTP password for remote SMTP server %s:%s", smtpHost, smtpPort)
-        return
-    }
+	log.Printf("[SendOTPEmail] sending to=%s from=%s host=smtp.gmail.com:587", toEmail, from)
 
-    subject := "Confirm your email"
-    body := fmt.Sprintf("Click this link to confirm your email: %s", url)
-    msg := []byte(fmt.Sprintf("Subject: %s\r\n\r\n%s", subject, body))
+	smtpHost := "smtp.gmail.com"
+	smtpPort := "587"
+	addr := fmt.Sprintf("%s:%s", smtpHost, smtpPort)
 
-    var auth smtp.Auth
-    // For local testing with MailHog (usually on localhost:1025) don't use auth
-    if smtpHost == "localhost" || smtpPort == "1025" {
-        auth = nil
-    } else {
-        auth = smtp.PlainAuth("", from, password, smtpHost)
-    }
+	confirmLink := fmt.Sprintf("%s/confirm?token=%s", baseURL, otp)
 
-    err := smtp.SendMail(smtpHost+":"+smtpPort, auth, from, []string{to}, msg)
-    if err != nil {
-        log.Printf("Failed to send email to %s: %v", to, err)
-    } else {
-        log.Printf("Email queued to %s", to)
-    }
+	msg := []byte(
+		"From: " + from + "\r\n" +
+			"To: " + toEmail + "\r\n" +
+			"Subject: Your Chatbot Login Link\r\n" +
+			"\r\n" +
+			"Click the link below to log in:\r\n\r\n" +
+			confirmLink + "\r\n\r\n" +
+			"This link is valid for 10 minutes.\r\n" +
+			"If you did not request this, ignore this email.\r\n",
+	)
+
+	// Step 1: Dial
+	client, err := smtp.Dial(addr)
+	if err != nil {
+		return fmt.Errorf("dial smtp.gmail.com:587 failed: %w", err)
+	}
+	defer client.Close()
+
+	// Step 2: STARTTLS (must happen before AUTH on port 587)
+	tlsConfig := &tls.Config{
+		ServerName:         smtpHost,
+		InsecureSkipVerify: false,
+	}
+	if err := client.StartTLS(tlsConfig); err != nil {
+		return fmt.Errorf("STARTTLS failed: %w", err)
+	}
+
+	// Step 3: Authenticate
+	// smtp.PlainAuth is safe here because we are now inside a TLS tunnel.
+	// IMPORTANT: password must be a Gmail App Password, not your real Gmail password.
+	// Generate one at: myaccount.google.com → Security → 2-Step Verification → App Passwords
+	auth := smtp.PlainAuth("", from, password, smtpHost)
+	if err := client.Auth(auth); err != nil {
+		return fmt.Errorf("auth failed (is SMTP_PASSWORD a Gmail App Password?): %w", err)
+	}
+
+	// Step 4: Envelope
+	if err := client.Mail(from); err != nil {
+		return fmt.Errorf("MAIL FROM failed: %w", err)
+	}
+	if err := client.Rcpt(toEmail); err != nil {
+		return fmt.Errorf("RCPT TO failed: %w", err)
+	}
+
+	// Step 5: Body
+	w, err := client.Data()
+	if err != nil {
+		return fmt.Errorf("DATA command failed: %w", err)
+	}
+	if _, err = w.Write(msg); err != nil {
+		return fmt.Errorf("writing message body failed: %w", err)
+	}
+	if err = w.Close(); err != nil {
+		return fmt.Errorf("closing DATA writer failed: %w", err)
+	}
+
+	if err := client.Quit(); err != nil {
+		return fmt.Errorf("QUIT failed: %w", err)
+	}
+
+	log.Printf("[SendOTPEmail] successfully sent to=%s", toEmail)
+	return nil
 }

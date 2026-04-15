@@ -2,7 +2,9 @@ STEP BY STEP PROCEDURE TO RUN THE REPOSITORY
 
 Change your directery to backend and follow the listed commands 
 1. cd docker-postgres 
-2. docker-compose up -d 
+2. docker-compose up -d  
+   and also choose a particular model 
+   docker exec -it chatbot_ollama ollama run llama3
 3. cd ..
 4. go mod init 
 5. go mod tidy

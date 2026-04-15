@@ -2,12 +2,12 @@ package handlers
 
 import (
 	"encoding/json"
+	"log"
 	"net/http"
 	"time"
-	"log"
 
 	"backend/db"
-	"backend/mq"
+	"backend/email"
 	"backend/utils"
 )
 
@@ -15,42 +15,53 @@ type LoginRequest struct {
 	Email string `json:"email"`
 }
 
-// Authenticate handles the initial request: validate IITK email, create token, queue email
+// jsonError writes a JSON-formatted error so the frontend can parse it cleanly.
+func jsonError(w http.ResponseWriter, message string, code int) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	json.NewEncoder(w).Encode(map[string]string{"error": message})
+}
+
+// Authenticate handles the initial login request:
+// validate IITK email → generate token → store in DB → send email link
 func Authenticate(w http.ResponseWriter, r *http.Request) {
 	var loginReq LoginRequest
 	if err := json.NewDecoder(r.Body).Decode(&loginReq); err != nil {
-		http.Error(w, "Invalid request payload", http.StatusBadRequest)
+		jsonError(w, "Invalid request payload", http.StatusBadRequest)
 		return
 	}
 
-	email, err := utils.ValidateIITKEmail(loginReq.Email)
+	userEmail, err := utils.ValidateIITKEmail(loginReq.Email)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		jsonError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 
 	token, err := utils.GenerateToken(32)
 	if err != nil {
-		http.Error(w, "Could not generate token", http.StatusInternalServerError)
+		log.Printf("[Authenticate] GenerateToken error: %v", err)
+		jsonError(w, "Could not generate token", http.StatusInternalServerError)
 		return
 	}
 
 	expiryTime := time.Now().UTC().Add(10 * time.Minute)
 
-	var id []uint8
+	// Use string for id — works for UUID, INT, and BIGINT columns
+	var id string
 	err = db.DB.QueryRow(
 		"INSERT INTO auth_tokens (email, token, expires_at) VALUES ($1, $2, $3) RETURNING id",
-		email, token, expiryTime,
+		userEmail, token, expiryTime,
 	).Scan(&id)
 	if err != nil {
-		log.Printf("DB insert error: %v", err)
-		http.Error(w, "Error storing token", http.StatusInternalServerError)
+		log.Printf("[Authenticate] DB insert error for email=%s: %v", userEmail, err)
+		jsonError(w, "Error storing token", http.StatusInternalServerError)
 		return
 	}
 
-	if err := mq.PublishEmailMessage(email, token); err != nil {
-		log.Printf("MQ publish error: %v", err)
-		http.Error(w, "Failed to queue email", http.StatusInternalServerError)
+	if err := email.SendOTPEmail(userEmail, token); err != nil {
+		// Log the full SMTP error so you can see it in your server terminal
+		log.Printf("[Authenticate] SendOTPEmail error for email=%s: %v", userEmail, err)
+		jsonError(w, "Failed to send login email", http.StatusInternalServerError)
 		return
 	}
 
@@ -65,90 +76,89 @@ func Authenticate(w http.ResponseWriter, r *http.Request) {
 func Confirm(w http.ResponseWriter, r *http.Request) {
 	token := r.URL.Query().Get("token")
 	if token == "" {
-		http.Error(w, "token is required", http.StatusBadRequest)
+		jsonError(w, "token is required", http.StatusBadRequest)
 		return
 	}
 
-	log.Printf("Confirm called with token=%q", token)
+	log.Printf("[Confirm] called with token=%q", token)
 
-	var email string
+	var userEmail string
 	var expiry time.Time
-	err := db.DB.QueryRow("SELECT email, expires_at FROM auth_tokens WHERE token = $1", token).Scan(&email, &expiry)
+	err := db.DB.QueryRow(
+		"SELECT email, expires_at FROM auth_tokens WHERE token = $1", token,
+	).Scan(&userEmail, &expiry)
 	if err != nil {
-		http.Error(w, "Invalid or expired token", http.StatusBadRequest)
+		log.Printf("[Confirm] DB lookup error for token=%q: %v", token, err)
+		jsonError(w, "Invalid or expired token", http.StatusBadRequest)
 		return
 	}
 
-	log.Printf("DB lookup returned email=%s expiry=%v", email, expiry)
+	log.Printf("[Confirm] DB lookup returned email=%s expiry=%v", userEmail, expiry)
 
 	if time.Now().UTC().After(expiry) {
-		http.Error(w, "Token expired", http.StatusBadRequest)
+		jsonError(w, "Token has expired", http.StatusBadRequest)
 		return
 	}
 
-	// Token valid — remove it so it cannot be reused
-	_, err = db.DB.Exec("DELETE FROM auth_tokens WHERE token = $1", token)
-	if err != nil {
-		log.Printf("Failed to delete token: %v", err)
+	// Delete token immediately so it cannot be reused
+	if _, err = db.DB.Exec("DELETE FROM auth_tokens WHERE token = $1", token); err != nil {
+		log.Printf("[Confirm] Failed to delete token=%q: %v", token, err)
+		// Non-fatal: continue anyway
 	}
 
-	// Upsert user: mark as verified and return user id
+	// Upsert user
 	var userID string
 	err = db.DB.QueryRow(
 		`INSERT INTO users (email, is_verified, created_at, updated_at)
 		 VALUES ($1, true, NOW(), NOW())
 		 ON CONFLICT (email) DO UPDATE SET is_verified = TRUE, updated_at = NOW()
 		 RETURNING id`,
-		email,
+		userEmail,
 	).Scan(&userID)
 	if err != nil {
-		log.Printf("Failed to upsert user %s: %v", email, err)
-		http.Error(w, "Internal server error", http.StatusInternalServerError)
+		log.Printf("[Confirm] Failed to upsert user email=%s: %v", userEmail, err)
+		jsonError(w, "Internal server error", http.StatusInternalServerError)
 		return
 	}
 
-	// Create session for the user
+	// Create session
 	sessionToken, err := utils.GenerateToken(32)
 	if err != nil {
-		log.Printf("Failed to generate session token: %v", err)
-		http.Error(w, "Internal server error", http.StatusInternalServerError)
-		return
-	}
-	sessionExpiry := time.Now().UTC().Add(24 * time.Hour)
-	_, err = db.DB.Exec(
-		"INSERT INTO sessions (user_id, token, expires_at) VALUES ($1, $2, $3)",
-		userID, sessionToken, sessionExpiry,
-	)
-	if err != nil {
-		log.Printf("Failed to create session for user %s: %v", userID, err)
-		http.Error(w, "Internal server error", http.StatusInternalServerError)
+		log.Printf("[Confirm] Failed to generate session token: %v", err)
+		jsonError(w, "Internal server error", http.StatusInternalServerError)
 		return
 	}
 
-	// Set session token as a secure, HttpOnly cookie so the client can use it for authentication.
-	// Compute MaxAge relative to now to ensure proper expiry in the cookie.
-	maxAge := int(sessionExpiry.Sub(time.Now().UTC()).Seconds())
+	sessionExpiry := time.Now().UTC().Add(24 * time.Hour)
+	if _, err = db.DB.Exec(
+		"INSERT INTO sessions (user_id, token, expires_at) VALUES ($1, $2, $3)",
+		userID, sessionToken, sessionExpiry,
+	); err != nil {
+		log.Printf("[Confirm] Failed to create session for userID=%s: %v", userID, err)
+		jsonError(w, "Internal server error", http.StatusInternalServerError)
+		return
+	}
+
+	maxAge := int(time.Until(sessionExpiry).Seconds())
 	if maxAge < 0 {
 		maxAge = 0
 	}
 
-	cookie := &http.Cookie{
+	http.SetCookie(w, &http.Cookie{
 		Name:     "session_token",
 		Value:    sessionToken,
 		Path:     "/",
 		HttpOnly: true,
-		Secure:   r.TLS != nil, // set Secure when request is over HTTPS
+		Secure:   r.TLS != nil,
 		SameSite: http.SameSiteLaxMode,
 		Expires:  sessionExpiry,
 		MaxAge:   maxAge,
-	}
-	http.SetCookie(w, cookie)
+	})
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{
 		"status":          "confirmed",
-		"email":           email,
+		"email":           userEmail,
 		"session_expires": sessionExpiry,
 	})
 }
-

@@ -2,13 +2,11 @@ package config
 
 import (
 	"github.com/joho/godotenv"
-
 	"os"
 	"log"
 )
 
 func LoadEnv(){
-
 	err:= godotenv.Load()
 
 	if err != nil {
@@ -16,8 +14,7 @@ func LoadEnv(){
 	}
 }
 
+
 func GetEnv(key string) string {
-
 	return os.Getenv(key)
-
 }

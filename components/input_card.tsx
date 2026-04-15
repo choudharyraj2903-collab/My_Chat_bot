@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import {
   Field,
@@ -9,10 +10,18 @@ import {
   FieldLabel,
 } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
 import { api } from "@/lib/api";
 
 export default function LoginCard() {
+  const router = useRouter();
+
   const [email, setEmail] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const [message, setMessage] = useState("");
@@ -41,7 +50,9 @@ export default function LoginCard() {
       setMessage(result.error);
       setMessageType("error");
     } else {
-      setMessage(`Login link sent! Please check your email (${email}). The link expires in 10 minutes.`);
+      setMessage(
+        `Login link sent! Please check your email (${email}). The link expires in 10 minutes.`
+      );
       setMessageType("success");
       setEmail("");
     }
@@ -52,11 +63,12 @@ export default function LoginCard() {
   return (
     <Card className="w-[400px] max-w-sm">
       <CardHeader>
-        <CardTitle>Login to ChatBot</CardTitle>
+        <CardTitle>Sign Up for ChatBot</CardTitle>
         <CardDescription>
           Enter your IITK email to receive a secure login link
         </CardDescription>
       </CardHeader>
+
       <CardContent>
         <form onSubmit={handleSubmit}>
           <FieldGroup className="space-y-4">
@@ -77,11 +89,13 @@ export default function LoginCard() {
             </Field>
 
             {message && (
-              <div className={`p-3 rounded-md text-sm ${
-                messageType === "success"
-                  ? "bg-green-50 text-green-800 border border-green-200"
-                  : "bg-red-50 text-red-800 border border-red-200"
-              }`}>
+              <div
+                className={`p-3 rounded-md text-sm ${
+                  messageType === "success"
+                    ? "bg-green-50 text-green-800 border border-green-200"
+                    : "bg-red-50 text-red-800 border border-red-200"
+                }`}
+              >
                 {message}
               </div>
             )}
@@ -98,10 +112,21 @@ export default function LoginCard() {
               >
                 Reset
               </Button>
+
               <Button type="submit" disabled={isLoading}>
-                {isLoading ? "Sending..." : "Send Login Link"}
+                {isLoading ? "Sending..." : "Send sign up Link"}
               </Button>
             </Field>
+
+            {/* 👇 NEW LOGIN BUTTON */}
+            <Button
+              type="button"
+              variant="secondary"
+              className="w-full"
+              onClick={() => router.push("/login")}
+            >
+              Go to Login Page
+            </Button>
           </FieldGroup>
         </form>
       </CardContent>

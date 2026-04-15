@@ -45,13 +45,11 @@ class ApiClient {
 
       let data: any = null;
 
-      // ---- SAFE PARSING ----
       const contentType = response.headers.get("content-type");
 
       if (contentType && contentType.includes("application/json")) {
         data = await response.json();
       } else {
-        // fallback if backend sends plain text (like your 500 error)
         const text = await response.text();
         data = { error: text };
       }
@@ -69,7 +67,15 @@ class ApiClient {
     }
   }
 
-  // Authentication endpoints
+  // 🔥 NEW: LOGIN METHOD (this is what you were missing)
+  async login(email: string) {
+    return this.request<{ message: string }>("/login", {
+      method: "POST",
+      body: JSON.stringify({ email }),
+    });
+  }
+
+  // Existing Authentication endpoints
   async authenticate(email: string) {
     return this.request("/authenticate", {
       method: "POST",
